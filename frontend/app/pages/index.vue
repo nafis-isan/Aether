@@ -1283,14 +1283,14 @@ function openConversationSearch(): void {
 function exportConversation(): void {
   const title = conversations.value.find((item) => item.id === activeConversationId.value)?.title || 'Aether conversation';
   const lines = conversationHistory.value.map((message) =>
-    `${message.role === 'assistant' ? 'Aether' : 'Kamu'}:\n${message.content}`
+    `## ${message.role === 'assistant' ? 'Aether' : 'Kamu'}\n\n${message.content}`
   );
-  const content = [`${title}\n`, ...lines].join('\n\n');
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const content = [`# ${title}`, ...lines].join('\n\n');
+  const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `${title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLocaleLowerCase() || 'aether-chat'}.txt`;
+  anchor.download = `${title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLocaleLowerCase() || 'aether-chat'}.md`;
   anchor.click();
   URL.revokeObjectURL(url);
 }
