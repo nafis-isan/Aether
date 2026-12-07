@@ -86,6 +86,7 @@ const eventCursors = ref<Record<string, number>>({});
 const approvals = ref<Approval[]>([]);
 const approvalModalId = ref<string | null>(null);
 const showShortcutModal = ref(false);
+const copiedMessageId = ref<string | null>(null);
 const memories = ref<Memory[]>([]);
 const artifacts = ref<Artifact[]>([]);
 const memoryContent = ref('');
@@ -203,6 +204,23 @@ const currentApprovalModal = computed(() => approvals.value.find((approval) => a
 
 function renderMessageMarkdown(content: string): string {
   return markdown.render(content);
+}
+
+async function copyAssistantMessage(message: ChatMessage): Promise<void> {
+  if (!navigator.clipboard?.writeText) {
+    errorMessage.value = 'Clipboard tidak tersedia. Periksa izin browser atau gunakan koneksi aman.';
+    return;
+  }
+
+  try {
+    await navigator.clipboard.writeText(message.content);
+    copiedMessageId.value = message.id;
+    window.setTimeout(() => {
+      if (copiedMessageId.value === message.id) copiedMessageId.value = null;
+    }, 1800);
+  } catch {
+    errorMessage.value = 'Jawaban tidak dapat disalin. Periksa izin clipboard browser.';
+  }
 }
 
 function formatRunValue(value: unknown): string {
@@ -1546,7 +1564,21 @@ onBeforeUnmount(() => {
                       <strong>Aether</strong>
                       <small>{{ formatActivityTime(message.created_at) }}</small>
                     </div>
-                    <button type="button" aria-label="Lebih banyak opsi">•••</button>
+                    <button
+                      type="button"
+                      :aria-label="copiedMessageId === message.id ? 'Jawaban tersalin' : 'Salin jawaban'"
+                      :title="copiedMessageId === message.id ? 'Jawaban tersalin' : 'Salin jawaban'"
+                      @click="copyAssistantMessage(message)"
+                    >
+                      <svg v-if="copiedMessageId !== message.id" aria-hidden="true" viewBox="0 0 20 20">
+                        <rect x="7" y="7" width="9" height="10" rx="1.5" />
+                        <path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v7A1.5 1.5 0 0 0 5.5 14H7" />
+                      </svg>
+                      <svg v-else aria-hidden="true" viewBox="0 0 20 20">
+                        <path d="m4 10 4 4 8-8" />
+                      </svg>
+                      <span>{{ copiedMessageId === message.id ? 'Tersalin' : 'Salin' }}</span>
+                    </button>
                   </header>
                   <div v-else class="chat-message-label">
                     <span>YOU</span>
@@ -3353,7 +3385,7 @@ body { background: var(--shell-paper); color: var(--shell-ink); }
 
 .chat-message-author {
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) 28px;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
   align-items: center;
   gap: 9px;
   margin-bottom: 2px;
@@ -3390,13 +3422,36 @@ body { background: var(--shell-paper); color: var(--shell-ink); }
 }
 
 .chat-message-author button {
-  width: 28px;
+  min-width: 28px;
   height: 28px;
-  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 7px;
+  border: 1px solid #dfe2da;
+  border-radius: 7px;
   background: transparent;
   color: #90968f;
-  cursor: default;
-  letter-spacing: 2px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+}
+
+.chat-message-author button:hover,
+.chat-message-author button:focus-visible {
+  border-color: #9dcbb5;
+  color: #28775a;
+}
+
+.chat-message-author button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
 }
 
 .chat-message-content {
