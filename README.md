@@ -115,6 +115,7 @@ described by the `awwwards-mcp` package documentation. No API key is required.
   - `Ctrl/Cmd+/` opens the shortcut list; `Esc` closes the active dialog.
 - Copy an assistant response to the clipboard using the **Salin** button on that response.
 - Regenerate the latest assistant response with **Coba lagi**; the same user prompt is reused and the existing answer is replaced.
+- Download saved task artifacts as PDF or Word (`.docx`) from the artifact preview.
 
 ## Verification
 

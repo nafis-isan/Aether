@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "awwwards-mcp": "^1.16.1",
+    "docx": "^9.16.2",
+    "html2pdf.js": "^0.14.0",
     "mammoth": "^1.13.0",
     "markdown-it": "^15.0.3",
     "markdown-it-task-lists": "^2.1.1",

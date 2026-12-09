@@ -63,6 +63,9 @@ const password = ref('');
 const name = ref('');
 const conversations = ref<Conversation[]>([]);
 const messages = ref<ChatMessage[]>([]);
+const downloadingArtifactId = ref<string | null>(null);
+const downloadingArtifactFormat = ref<'pdf' | 'docx' | null>(null);
+const artifactDownloadError = ref<{ artifactId: string; message: string } | null>(null);
 const activeConversationId = ref<string | null>(null);
 const draft = ref('');
 const attachmentInput = ref<HTMLInputElement | null>(null);
@@ -1363,6 +1366,127 @@ function exportConversation(): void {
   URL.revokeObjectURL(url);
 }
 
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function artifactFilename(title: string, extension: 'pdf' | 'docx'): string {
+  const slug = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLocaleLowerCase();
+  return `${slug || 'aether-document'}.${extension}`;
+}
+
+async function downloadArtifact(artifact: Artifact, format: 'pdf' | 'docx'): Promise<void> {
+  if (downloadingArtifactId.value) return;
+  downloadingArtifactId.value = artifact.id;
+  downloadingArtifactFormat.value = format;
+  artifactDownloadError.value = null;
+
+  try {
+    const filename = artifactFilename(artifact.title, format);
+    if (format === 'pdf') {
+      const { default: html2pdf } = await import('html2pdf.js');
+      const content = document.createElement('article');
+      content.className = 'artifact-download-document';
+      content.style.cssText = 'position:fixed;left:-10000px;top:0;box-sizing:border-box;width:186mm;background:#fff;color:#202720;font:11pt/1.5 Arial,sans-serif;';
+      const styles = document.createElement('style');
+      styles.textContent = `
+        .artifact-download-document h1,.artifact-download-document h2,.artifact-download-document h3 { margin: 0 0 12pt; color: #202720; page-break-after: avoid; }
+        .artifact-download-document p,.artifact-download-document li { margin: 0 0 8pt; }
+        .artifact-download-document pre { padding: 8pt; background: #f2f4f2; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .artifact-download-document code { font-family: Consolas, monospace; }
+        .artifact-download-document blockquote { margin-left: 12pt; padding-left: 10pt; border-left: 2pt solid #79a88d; color: #4b554d; }
+        .artifact-download-document table { width: 100%; border-collapse: collapse; }
+        .artifact-download-document th,.artifact-download-document td { padding: 5pt; border: 1px solid #cbd2cb; text-align: left; }
+        .artifact-download-document a { color: #236d4f; }
+      `;
+      content.append(styles);
+      const title = document.createElement('h1');
+      title.textContent = artifact.title;
+      content.append(title);
+      content.insertAdjacentHTML('beforeend', markdown.render(artifact.content));
+      document.body.append(content);
+      try {
+        await html2pdf()
+          .set({
+            margin: 12,
+            filename,
+            image: { type: 'jpeg', quality: 0.96 },
+            html2canvas: { scale: 2, backgroundColor: '#ffffff' },
+            jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+          })
+          .from(content)
+          .save();
+      } finally {
+        content.remove();
+      }
+      return;
+    }
+
+    const { Document, HeadingLevel, Packer, Paragraph, TextRun } = await import('docx');
+    const parsedContent = new DOMParser().parseFromString(markdown.render(artifact.content), 'text/html');
+    const textFromNode = (node: Node): string => {
+      if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+      if (node.nodeType === Node.ELEMENT_NODE && (node as Element).tagName === 'BR') return '\n';
+      return Array.from(node.childNodes).map(textFromNode).join('');
+    };
+    const headingLevels: Record<string, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
+      H1: HeadingLevel.HEADING_1,
+      H2: HeadingLevel.HEADING_2,
+      H3: HeadingLevel.HEADING_3,
+      H4: HeadingLevel.HEADING_4,
+      H5: HeadingLevel.HEADING_5,
+      H6: HeadingLevel.HEADING_6
+    };
+    const paragraphs = [new Paragraph({ text: artifact.title, heading: HeadingLevel.TITLE })];
+
+    for (const element of Array.from(parsedContent.body.children)) {
+      const tag = element.tagName.toLocaleUpperCase();
+      const text = textFromNode(element).trim();
+      if (headingLevels[tag]) {
+        paragraphs.push(new Paragraph({ text, heading: headingLevels[tag] }));
+      } else if (tag === 'UL' || tag === 'OL') {
+        Array.from(element.children).forEach((item, index) => {
+          const marker = tag === 'UL' ? '•' : `${index + 1}.`;
+          paragraphs.push(new Paragraph({
+            children: [new TextRun(`${marker} ${textFromNode(item).trim()}`)],
+            indent: { left: 360 }
+          }));
+        });
+      } else if (tag === 'PRE') {
+        paragraphs.push(new Paragraph({
+          children: [new TextRun({ text: element.textContent || '', font: 'Consolas' })],
+          shading: { fill: 'F2F4F2' }
+        }));
+      } else if (tag === 'BLOCKQUOTE') {
+        paragraphs.push(new Paragraph({ text, indent: { left: 720 } }));
+      } else if (tag === 'TABLE') {
+        for (const row of Array.from(element.querySelectorAll('tr'))) {
+          const cells = Array.from(row.querySelectorAll('th, td')).map((cell) => textFromNode(cell).trim());
+          paragraphs.push(new Paragraph({ text: cells.join(' | ') }));
+        }
+      } else if (text) {
+        paragraphs.push(new Paragraph({ text, spacing: { after: 160 } }));
+      }
+    }
+
+    const doc = new Document({ sections: [{ children: paragraphs }] });
+    downloadBlob(await Packer.toBlob(doc), filename);
+  } catch (error) {
+    artifactDownloadError.value = {
+      artifactId: artifact.id,
+      message: error instanceof Error ? error.message : 'Dokumen gagal dibuat. Silakan coba lagi.'
+    };
+  } finally {
+    downloadingArtifactId.value = null;
+    downloadingArtifactFormat.value = null;
+  }
+}
+
 function dismissApprovalModal(): void {
   approvalModalId.value = null;
 }
@@ -1968,6 +2092,21 @@ onBeforeUnmount(() => {
                   <span>{{ artifact.kind }} · {{ artifact.mime_type }}</span>
                   <div v-if="artifact.mime_type.includes('markdown') || artifact.mime_type.includes('text')" class="message-markdown" v-html="renderMessageMarkdown(artifact.content)" />
                   <pre v-else>{{ artifact.content }}</pre>
+                  <div class="artifact-download-actions">
+                    <button
+                      type="button"
+                      :disabled="Boolean(downloadingArtifactId)"
+                      @click="downloadArtifact(artifact, 'pdf')"
+                    >{{ downloadingArtifactId === artifact.id && downloadingArtifactFormat === 'pdf' ? 'Menyiapkan PDF…' : 'Unduh PDF' }}</button>
+                    <button
+                      type="button"
+                      :disabled="Boolean(downloadingArtifactId)"
+                      @click="downloadArtifact(artifact, 'docx')"
+                    >{{ downloadingArtifactId === artifact.id && downloadingArtifactFormat === 'docx' ? 'Menyiapkan Word…' : 'Unduh Word' }}</button>
+                  </div>
+                  <p v-if="artifactDownloadError?.artifactId === artifact.id" class="artifact-download-error" role="alert">
+                    {{ artifactDownloadError.message }}
+                  </p>
                 </div>
               </details>
             </section>
@@ -3718,6 +3857,11 @@ body { background: var(--shell-paper); color: var(--shell-ink); }
 .saved-artifacts summary { display: flex; gap: 8px; color: #444b45; cursor: pointer; font-size: 10px; }
 .artifact-preview { margin-top: 9px; }
 .artifact-preview > span { display: block; margin-bottom: 7px; color: #858c85; font-size: 8px; }
+.artifact-download-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
+.artifact-download-actions button { padding: 7px 10px; border: 1px solid #cbd9ce; border-radius: 7px; background: #f5faf5; color: #28775a; font-size: 9px; }
+.artifact-download-actions button:hover:not(:disabled) { border-color: #8ebba0; background: #eaf5ec; }
+.artifact-download-actions button:disabled { cursor: wait; opacity: 0.65; }
+.artifact-download-error { margin: 8px 0 0; color: #b94d4d; font-size: 9px; }
 .citation-artifacts a { display: grid; gap: 4px; padding: 9px 0; border-bottom: 1px solid #e0e1db; color: #287c5e; text-decoration: none; }
 .citation-artifacts a strong { font-size: 10px; }
 .citation-artifacts a span, .citation-artifacts a small { overflow-wrap: anywhere; color: #747b75; font-size: 8px; }
