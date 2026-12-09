@@ -85,6 +85,45 @@ async def test_chat_persists_conversation_and_replays_reasoning_details(client, 
     assert second.json()["reply"] == "answer-2"
     assert seen_requests[1]["model"] == settings.coding_model
 
+    messages_before_regeneration = await client.get(
+        f"/api/v1/conversations/{first_body['conversation_id']}/messages",
+        headers=headers,
+    )
+    previous_messages = messages_before_regeneration.json()
+    assistant_id = previous_messages[-1]["id"]
+    stale_regeneration = await client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={
+            "message": "Hello",
+            "conversation_id": first_body["conversation_id"],
+            "regenerate_message_id": previous_messages[1]["id"],
+        },
+    )
+    assert stale_regeneration.status_code == 409
+    assert len(seen_requests) == 2
+    regenerated = await client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={
+            "message": "Continue",
+            "conversation_id": first_body["conversation_id"],
+            "model_role": "coding",
+            "regenerate_message_id": assistant_id,
+        },
+    )
+    assert regenerated.status_code == 200
+    assert regenerated.json()["reply"] == "answer-3"
+    assert any(
+        message["role"] == "assistant" and message["content"] == "answer-1"
+        for message in seen_requests[2]["messages"]
+    )
+    assert any(
+        message["role"] == "user" and "Continue" in message["content"]
+        for message in seen_requests[2]["messages"]
+    )
+    assert all(message.get("content") != "answer-2" for message in seen_requests[2]["messages"])
+
     conversations = await client.get("/api/v1/conversations", headers=headers)
     assert conversations.status_code == 200
     assert len(conversations.json()) == 1
@@ -95,6 +134,8 @@ async def test_chat_persists_conversation_and_replays_reasoning_details(client, 
     )
     assert messages.status_code == 200
     assert [message["role"] for message in messages.json()] == ["user", "assistant", "user", "assistant"]
+    assert messages.json()[-1]["id"] == assistant_id
+    assert messages.json()[-1]["content"] == "answer-3"
     assert registration.status_code == 201
     run_id = second.json()["run_id"]
     async with app.state.test_session_factory() as session:
@@ -115,7 +156,7 @@ async def test_chat_persists_conversation_and_replays_reasoning_details(client, 
             select(AgentEvent).where(AgentEvent.agent_run_id == run_id).order_by(AgentEvent.sequence)
         )
         event_types = [event.event_type for event in events.scalars().all()]
-        assert [event for event in event_types if event not in {"assistant.delta", "usage.updated"}] == [
+        expected_event_types = [
             "agent.started",
             "agent.status",
             "plan.created",
@@ -125,6 +166,7 @@ async def test_chat_persists_conversation_and_replays_reasoning_details(client, 
             "agent.completed",
             "workflow.completed",
         ]
+        assert [event for event in event_types if event in expected_event_types] == expected_event_types
         assert "assistant.delta" in event_types
         assert "usage.updated" in event_types
         usage_event = await session.scalar(

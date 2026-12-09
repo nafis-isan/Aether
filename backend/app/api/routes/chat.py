@@ -79,6 +79,12 @@ async def send_chat_message(
     session: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> ChatResponse:
+    if payload.regenerate_message_id is not None and payload.conversation_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A conversation is required to regenerate a response",
+        )
+
     if payload.conversation_id is None:
         conversation = Conversation(
             id=str(uuid4()),
@@ -106,14 +112,37 @@ async def send_chat_message(
     )
     history = list(reversed(history_result.scalars().all()))
     now = datetime.now(timezone.utc)
-    user_message = Message(
-        id=str(uuid4()),
-        conversation_id=conversation.id,
-        role="user",
-        content=payload.message,
-        created_at=now,
-    )
-    session.add(user_message)
+    assistant_to_regenerate: Message | None = None
+    request_message = payload.message
+    if payload.regenerate_message_id is not None:
+        if (
+            not history
+            or history[-1].id != str(payload.regenerate_message_id)
+            or history[-1].role != "assistant"
+            or bool(
+                history[-1].metadata_json
+                and history[-1].metadata_json.get("pending_approval_id")
+            )
+            or len(history) < 2
+            or history[-2].role != "user"
+            or history[-2].content != payload.message
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only the latest response can be regenerated",
+            )
+        assistant_to_regenerate = history.pop()
+        request_message = history[-1].content
+    else:
+        session.add(
+            Message(
+                id=str(uuid4()),
+                conversation_id=conversation.id,
+                role="user",
+                content=payload.message,
+                created_at=now,
+            )
+        )
 
     model_messages: list[dict] = [
         {
@@ -129,11 +158,12 @@ async def send_chat_message(
         }
         for message in history
     ]
-    model_messages.append({"role": "user", "content": payload.message})
+    if assistant_to_regenerate is None:
+        model_messages.append({"role": "user", "content": request_message})
     memories = await retrieve_relevant_memories(
         session,
         user_id=user.id,
-        query=payload.message,
+        query=request_message,
     )
     model_id = resolve_model(payload.model_role)
     run = AgentRun(
@@ -147,7 +177,7 @@ async def send_chat_message(
             "run_id": "",
             "conversation_id": conversation.id,
             "user_id": user.id,
-            "request": payload.message,
+            "request": request_message,
             "model_role": payload.model_role,
             "messages": model_messages,
             "memories": [memory.content for memory in memories],
@@ -165,7 +195,7 @@ async def send_chat_message(
         "run_id": run.id,
         "conversation_id": conversation.id,
         "user_id": user.id,
-        "request": payload.message,
+        "request": request_message,
         "model_role": payload.model_role,
         "messages": model_messages,
         "memories": [memory.content for memory in memories],
@@ -195,24 +225,31 @@ async def send_chat_message(
             detail=exc.user_message,
         ) from None
 
-    assistant_message = Message(
-        id=str(uuid4()),
-        conversation_id=conversation.id,
-        role="assistant",
-        content=completion["answer"],
-        metadata_json={
-            "model": completion["model_id"],
-            "reasoning_details": completion.get("reasoning_details"),
-            "usage": completion.get("usage"),
-            "citations": completion.get("citations") or [],
-            "agent": completion["selected_agent"],
-            "agent_run_id": run.id,
-            "pending_approval_id": completion.get("pending_approval_id"),
-        },
-        created_at=datetime.now(timezone.utc),
-    )
+    assistant_metadata = {
+        "model": completion["model_id"],
+        "reasoning_details": completion.get("reasoning_details"),
+        "usage": completion.get("usage"),
+        "citations": completion.get("citations") or [],
+        "agent": completion["selected_agent"],
+        "agent_run_id": run.id,
+        "pending_approval_id": completion.get("pending_approval_id"),
+    }
+    if assistant_to_regenerate is None:
+        assistant_message = Message(
+            id=str(uuid4()),
+            conversation_id=conversation.id,
+            role="assistant",
+            content=completion["answer"],
+            metadata_json=assistant_metadata,
+            created_at=datetime.now(timezone.utc),
+        )
+        session.add(assistant_message)
+    else:
+        assistant_message = assistant_to_regenerate
+        assistant_message.content = completion["answer"]
+        assistant_message.metadata_json = assistant_metadata
+        assistant_message.created_at = datetime.now(timezone.utc)
     conversation.updated_at = datetime.now(timezone.utc)
-    session.add(assistant_message)
     is_waiting_approval = completion.get("pending_approval_id") is not None
     is_cancelled = bool(completion.get("cancelled"))
     is_limited = bool(completion.get("limit_reached"))

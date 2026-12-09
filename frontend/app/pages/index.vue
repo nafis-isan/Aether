@@ -223,6 +223,56 @@ async function copyAssistantMessage(message: ChatMessage): Promise<void> {
   }
 }
 
+function canRegenerateMessage(message: ChatMessage, index: number): boolean {
+  const history = conversationHistory.value;
+  return !busy.value
+    && Boolean(activeConversationId.value)
+    && message.role === 'assistant'
+    && index === history.length - 1
+    && index > 0
+    && history[index - 1].role === 'user'
+    && !message.metadata?.pending_approval_id;
+}
+
+async function regenerateAssistantMessage(message: ChatMessage, index: number): Promise<void> {
+  if (!canRegenerateMessage(message, index) || !activeConversationId.value) return;
+  const prompt = conversationHistory.value[index - 1].content;
+  errorMessage.value = '';
+  busy.value = true;
+  pendingMessage.value = prompt;
+  streamedReply.value = '';
+
+  try {
+    const response = await $fetch<ChatResponse>(`${apiBase}/chat`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: {
+        message: prompt,
+        conversation_id: activeConversationId.value,
+        model_role: modelRole.value,
+        regenerate_message_id: message.id
+      }
+    });
+    if (speakReplies.value) speakReply(response.reply);
+    streamedReply.value = '';
+    await Promise.all([
+      loadConversations(),
+      openConversation(response.conversation_id),
+      loadArtifacts(response.conversation_id),
+      response.pending_approval_id ? loadApprovals() : Promise.resolve()
+    ]);
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error);
+  } finally {
+    busy.value = false;
+    pendingMessage.value = '';
+    streamedReply.value = '';
+    if (!isListening.value && !window.speechSynthesis?.speaking) {
+      voiceStatus.value = '';
+    }
+  }
+}
+
 function formatRunValue(value: unknown): string {
   return JSON.stringify(value ?? {}, null, 2);
 }
@@ -1551,7 +1601,7 @@ onBeforeUnmount(() => {
             <section v-else class="task-timeline-pane" aria-labelledby="timeline-title" aria-live="polite" :aria-busy="busy">
               <div v-if="conversationHistory.length" class="chat-message-thread" aria-label="Percakapan">
                 <article
-                  v-for="message in conversationHistory"
+                  v-for="(message, messageIndex) in conversationHistory"
                   :key="message.id"
                   class="chat-message"
                   :class="message.role"
@@ -1564,21 +1614,35 @@ onBeforeUnmount(() => {
                       <strong>Aether</strong>
                       <small>{{ formatActivityTime(message.created_at) }}</small>
                     </div>
-                    <button
-                      type="button"
-                      :aria-label="copiedMessageId === message.id ? 'Jawaban tersalin' : 'Salin jawaban'"
-                      :title="copiedMessageId === message.id ? 'Jawaban tersalin' : 'Salin jawaban'"
-                      @click="copyAssistantMessage(message)"
-                    >
-                      <svg v-if="copiedMessageId !== message.id" aria-hidden="true" viewBox="0 0 20 20">
-                        <rect x="7" y="7" width="9" height="10" rx="1.5" />
-                        <path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v7A1.5 1.5 0 0 0 5.5 14H7" />
-                      </svg>
-                      <svg v-else aria-hidden="true" viewBox="0 0 20 20">
-                        <path d="m4 10 4 4 8-8" />
-                      </svg>
-                      <span>{{ copiedMessageId === message.id ? 'Tersalin' : 'Salin' }}</span>
-                    </button>
+                    <div class="chat-message-actions">
+                      <button
+                        v-if="canRegenerateMessage(message, messageIndex)"
+                        type="button"
+                        aria-label="Coba lagi membuat jawaban"
+                        title="Buat ulang jawaban"
+                        @click="regenerateAssistantMessage(message, messageIndex)"
+                      >
+                        <svg aria-hidden="true" viewBox="0 0 20 20">
+                          <path d="M16 8a6 6 0 0 0-10-3L4 7M4 4v3h3M4 12a6 6 0 0 0 10 3l2-2m0 3v-3h-3" />
+                        </svg>
+                        <span>Coba lagi</span>
+                      </button>
+                      <button
+                        type="button"
+                        :aria-label="copiedMessageId === message.id ? 'Jawaban tersalin' : 'Salin jawaban'"
+                        :title="copiedMessageId === message.id ? 'Jawaban tersalin' : 'Salin jawaban'"
+                        @click="copyAssistantMessage(message)"
+                      >
+                        <svg v-if="copiedMessageId !== message.id" aria-hidden="true" viewBox="0 0 20 20">
+                          <rect x="7" y="7" width="9" height="10" rx="1.5" />
+                          <path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v7A1.5 1.5 0 0 0 5.5 14H7" />
+                        </svg>
+                        <svg v-else aria-hidden="true" viewBox="0 0 20 20">
+                          <path d="m4 10 4 4 8-8" />
+                        </svg>
+                        <span>{{ copiedMessageId === message.id ? 'Tersalin' : 'Salin' }}</span>
+                      </button>
+                    </div>
                   </header>
                   <div v-else class="chat-message-label">
                     <span>YOU</span>
@@ -3421,7 +3485,13 @@ body { background: var(--shell-paper); color: var(--shell-ink); }
   font-size: 9px;
 }
 
-.chat-message-author button {
+.chat-message-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chat-message-actions button {
   min-width: 28px;
   height: 28px;
   display: inline-flex;
@@ -3438,13 +3508,13 @@ body { background: var(--shell-paper); color: var(--shell-ink); }
   font-size: 10px;
 }
 
-.chat-message-author button:hover,
-.chat-message-author button:focus-visible {
+.chat-message-actions button:hover,
+.chat-message-actions button:focus-visible {
   border-color: #9dcbb5;
   color: #28775a;
 }
 
-.chat-message-author button svg {
+.chat-message-actions button svg {
   width: 14px;
   height: 14px;
   fill: none;
