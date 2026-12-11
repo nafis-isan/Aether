@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_current_user
 from app.database import get_db
-from app.database.models import Artifact, User
+from app.database.models import AgentRun, Artifact, Conversation, User
 
 router = APIRouter(prefix="/api/v1/artifacts", tags=["artifacts"])
 
@@ -56,6 +56,26 @@ async def create_artifact(
     session: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> Artifact:
+    conversation = await session.scalar(
+        select(Conversation).where(
+            Conversation.id == payload.conversation_id,
+            Conversation.user_id == user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    if payload.agent_run_id is not None:
+        agent_run = await session.scalar(
+            select(AgentRun).where(
+                AgentRun.id == payload.agent_run_id,
+                AgentRun.user_id == user.id,
+                AgentRun.conversation_id == conversation.id,
+            )
+        )
+        if agent_run is None:
+            raise HTTPException(status_code=404, detail="Agent run not found")
+
     artifact = Artifact(
         id=str(uuid4()),
         user_id=user.id,

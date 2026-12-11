@@ -1021,23 +1021,32 @@ function handleComposerKeydown(event: KeyboardEvent): void {
   void sendMessage();
 }
 
+const MAX_CHAT_MESSAGE_CHARS = 11_000;
+
 async function sendMessage(): Promise<void> {
   const draftMessage = draft.value.trim();
   if (!draftMessage && !selectedAttachment.value) return;
   if (isReadingAttachment.value) return;
-  const message = selectedAttachment.value
-    ? [
-        draftMessage || `Tinjau dokumen ${selectedAttachment.value.name}.`,
-        '',
-        `[Lampiran: ${selectedAttachment.value.name}]`,
-        attachmentText.value.trim()
-          ? `--- Isi dokumen ---\n${attachmentText.value.slice(0, 100_000)}`
-          : 'Dokumen tidak dapat dibaca sebagai teks.'
-      ].join('\n')
-    : draftMessage;
+  const attachment = selectedAttachment.value;
+  const attachmentBody = attachmentText.value.trim();
+  let message = draftMessage;
+  if (attachment) {
+    const header = [
+      draftMessage || `Tinjau dokumen ${attachment.name}.`,
+      '',
+      `[Lampiran: ${attachment.name}]`
+    ].join('\n');
+    if (!attachmentBody) {
+      message = `${header}\nDokumen tidak dapat dibaca sebagai teks.`;
+    } else {
+      const excerpt = attachmentBody.slice(0, Math.max(0, MAX_CHAT_MESSAGE_CHARS - header.length - 64));
+      const truncated = excerpt.length < attachmentBody.length;
+      message = `${header}\n--- Isi dokumen ---\n${excerpt}${truncated ? '\n[...dipotong agar sesuai batas pesan...]' : ''}`;
+    }
+  }
   draft.value = '';
-  removeAttachment();
   if (isWorkflowPaused.value || (busy.value && isWorkflowActive.value)) {
+    removeAttachment();
     await redirectCurrentRun(message);
     return;
   }
@@ -1054,22 +1063,24 @@ async function sendMessage(): Promise<void> {
       });
       activeConversationId.value = conversation.id;
     }
-    if (selectedAttachment.value) {
+    if (attachment) {
       await $fetch(`${apiBase}/artifacts`, {
         method: 'POST',
         headers: authHeaders(),
         body: {
           conversation_id: activeConversationId.value,
-          title: selectedAttachment.value.name,
+          title: attachment.name,
           kind: 'document',
-          mime_type: selectedAttachment.value.type || 'application/octet-stream',
-          content: attachmentText.value,
+          mime_type: attachment.type || 'application/octet-stream',
+          content: attachmentBody.slice(0, 5_000_000),
           metadata: {
-            size: selectedAttachment.value.size,
-            source: 'chat_attachment'
+            size: attachment.size,
+            source: 'chat_attachment',
+            truncated: attachmentBody.length > 5_000_000
           }
         }
       });
+      removeAttachment();
     }
     streamedReply.value = '';
     const response = await $fetch<ChatResponse>(`${apiBase}/chat`, {
