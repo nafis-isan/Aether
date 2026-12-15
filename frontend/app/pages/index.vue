@@ -72,6 +72,9 @@ const attachmentInput = ref<HTMLInputElement | null>(null);
 const selectedAttachment = ref<File | null>(null);
 const attachmentText = ref('');
 const isReadingAttachment = ref(false);
+const emojiOpen = ref(false);
+const replyPreview = ref('');
+const quickEmojis = ['👍', '🙏', '✨', '✅', '😂', '❤️', '🔥', '👀'];
 const modelRole = ref<'general' | 'coding'>('general');
 const busy = ref(false);
 const isStoppingRun = ref(false);
@@ -1009,6 +1012,27 @@ function removeAttachment(): void {
   if (attachmentInput.value) attachmentInput.value.value = '';
 }
 
+function replyToMessage(content: string): void {
+  const text = content.replace(/\s+/g, ' ').trim();
+  replyPreview.value = text.length > 80 ? `${text.slice(0, 80)}…` : text;
+  emojiOpen.value = false;
+  void nextTick(() => composerInput.value?.focus());
+}
+
+function insertEmoji(emoji: string): void {
+  const field = composerInput.value;
+  const value = draft.value;
+  const start = field?.selectionStart ?? value.length;
+  const end = field?.selectionEnd ?? value.length;
+  draft.value = `${value.slice(0, start)}${emoji}${value.slice(end)}`;
+  emojiOpen.value = false;
+  void nextTick(() => {
+    field?.focus();
+    const caret = start + emoji.length;
+    field?.setSelectionRange(caret, caret);
+  });
+}
+
 function handleComposerKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' || event.isComposing) return;
   if (event.shiftKey) return;
@@ -1025,6 +1049,7 @@ const MAX_CHAT_MESSAGE_CHARS = 11_000;
 
 async function sendMessage(): Promise<void> {
   const draftMessage = draft.value.trim();
+  const quotedReply = replyPreview.value;
   if (!draftMessage && !selectedAttachment.value) return;
   if (isReadingAttachment.value) return;
   const attachment = selectedAttachment.value;
@@ -1043,6 +1068,10 @@ async function sendMessage(): Promise<void> {
       const truncated = excerpt.length < attachmentBody.length;
       message = `${header}\n--- Isi dokumen ---\n${excerpt}${truncated ? '\n[...dipotong agar sesuai batas pesan...]' : ''}`;
     }
+  }
+  if (quotedReply) {
+    message = `> ${quotedReply}\n\n${message}`;
+    replyPreview.value = '';
   }
   draft.value = '';
   if (isWorkflowPaused.value || (busy.value && isWorkflowActive.value)) {
@@ -1777,11 +1806,15 @@ onBeforeUnmount(() => {
                         </svg>
                         <span>{{ copiedMessageId === message.id ? 'Tersalin' : 'Salin' }}</span>
                       </button>
+                      <button type="button" aria-label="Balas pesan ini" title="Balas" @click="replyToMessage(message.content)">
+                        <span>Balas</span>
+                      </button>
                     </div>
                   </header>
                   <div v-else class="chat-message-label">
                     <span>YOU</span>
                     <strong>Permintaanmu</strong>
+                    <button type="button" aria-label="Balas pesan ini" title="Balas" @click="replyToMessage(message.content)">Balas</button>
                   </div>
                   <div class="chat-message-content message-markdown" v-html="renderMessageMarkdown(message.content)" />
                 </article>
@@ -1919,6 +1952,7 @@ onBeforeUnmount(() => {
 
             <div class="composer-wrap" :class="{ 'goal-composer-wrap': !hasStartedTask }">
               <p v-if="errorMessage" class="error-message chat-error" role="alert">{{ errorMessage }}</p>
+              <p v-if="isWorkflowActive" class="typing-line" role="status">Aether sedang mengetik…</p>
               <form class="composer task-composer" @submit.prevent="sendMessage">
                 <input
                   ref="attachmentInput"
@@ -1938,6 +1972,13 @@ onBeforeUnmount(() => {
                   :placeholder="isWorkflowActive || isWorkflowPaused ? '> Tulis perubahan tujuan untuk mengalihkan run…' : '> Apa yang ingin Aether selesaikan?'"
                   @keydown="handleComposerKeydown"
                 />
+                <div v-if="replyPreview" class="reply-chip">
+                  <span>
+                    <strong>Membalas</strong>
+                    <small>{{ replyPreview }}</small>
+                  </span>
+                  <button type="button" aria-label="Batalkan balasan" @click="replyPreview = ''">×</button>
+                </div>
                 <div v-if="selectedAttachment" class="attachment-chip" :class="{ reading: isReadingAttachment }">
                   <span class="attachment-chip-icon" aria-hidden="true">◆</span>
                   <span>
@@ -1960,6 +2001,19 @@ onBeforeUnmount(() => {
                         <path d="M7.2 11.8 13 6a2.6 2.6 0 0 1 3.7 3.7l-7.1 7.1a4.2 4.2 0 0 1-6-6l7.6-7.6" />
                       </svg>
                     </button>
+                    <div class="emoji-wrap">
+                      <button
+                        class="emoji-button"
+                        type="button"
+                        aria-label="Sisipkan emoji"
+                        title="Emoji"
+                        :aria-expanded="emojiOpen"
+                        @click="emojiOpen = !emojiOpen"
+                      >☺</button>
+                      <div v-if="emojiOpen" class="emoji-menu" role="listbox" aria-label="Emoji">
+                        <button v-for="emoji in quickEmojis" :key="emoji" type="button" @click="insertEmoji(emoji)">{{ emoji }}</button>
+                      </div>
+                    </div>
                     <button
                       class="voice-button"
                       :class="{ listening: isListening }"
@@ -3322,6 +3376,45 @@ body { background: var(--shell-paper); color: var(--shell-ink); }
 }
 .composer-footer > span { display: none; }
 .composer-left-tools { display: flex; align-items: center; gap: 6px; }
+.typing-line { margin: 0 0 8px; color: #5d6b64; font-size: 12px; }
+.reply-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-left: 3px solid #72dfbf;
+  background: #f4f7f5;
+  color: #303630;
+  font-size: 12px;
+}
+.reply-chip small { display: block; color: #6b726b; }
+.reply-chip button { border: 0; background: transparent; cursor: pointer; font-size: 16px; }
+.emoji-wrap { position: relative; }
+.emoji-button {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #727972;
+  cursor: pointer;
+  font-size: 16px;
+}
+.emoji-menu {
+  position: absolute;
+  bottom: 38px;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid #dfe2da;
+  border-radius: 8px;
+  background: #fff;
+}
+.emoji-menu button { border: 0; background: transparent; cursor: pointer; font-size: 16px; }
 .attachment-button,
 .composer-left-tools .voice-button {
   width: 34px;
@@ -3577,6 +3670,15 @@ body { background: var(--shell-paper); color: var(--shell-ink); }
   letter-spacing: 0.12em;
 }
 
+.chat-message-label button {
+  justify-self: start;
+  border: 0;
+  background: transparent;
+  color: #28775a;
+  cursor: pointer;
+  letter-spacing: 0;
+  font-size: 11px;
+}
 .chat-message-label span {
   grid-row: 1 / 3;
   width: 34px;
