@@ -1,75 +1,26 @@
-# Nuxt Minimal Starter
+# Aether Frontend
 
-Look at the [Nuxt documentation](https://nuxt.com/docs/getting-started/introduction) to learn more.
+The Aether frontend is a Nuxt 4 application. For project features, backend setup,
+OpenRouter model configuration, and full development instructions, see the
+[repository README](../README.md).
 
-## Setup
+## Development
 
-Make sure to install dependencies:
+From this directory, install dependencies and start the frontend:
 
-```bash
-# npm
+```powershell
 npm install
-
-# pnpm
-pnpm install
-
-# yarn
-yarn install
-
-# bun
-bun install
-```
-
-## Development Server
-
-Start the development server on `http://localhost:3000`:
-
-```bash
-# npm
+Copy-Item .env.example .env
 npm run dev
-
-# pnpm
-pnpm dev
-
-# yarn
-yarn dev
-
-# bun
-bun run dev
 ```
 
-## Production
+By default, the frontend expects the backend at `http://localhost:8000`. Adjust
+`NUXT_PUBLIC_API_BASE` and `NUXT_PUBLIC_WS_BASE` in `.env` if your backend uses
+different addresses.
 
-Build the application for production:
+## Production build
 
-```bash
-# npm
+```powershell
 npm run build
-
-# pnpm
-pnpm build
-
-# yarn
-yarn build
-
-# bun
-bun run build
-```
-
-Locally preview production build:
-
-```bash
-# npm
 npm run preview
-
-# pnpm
-pnpm preview
-
-# yarn
-yarn preview
-
-# bun
-bun run preview
 ```
-
-Check out the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.
