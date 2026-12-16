@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import MarkdownIt from 'markdown-it';
 import taskLists from 'markdown-it-task-lists';
+import markdownItHighlightjs from 'markdown-it-highlightjs';
+import markdownItKatex from 'markdown-it-katex';
+import 'katex/dist/katex.min.css';
+import 'highlight.js/styles/github-dark.css';
 import type {
   ActivityEvent,
   AgentActivity,
@@ -19,33 +23,11 @@ import type {
   WorkspaceView
 } from '../types/aether';
 
-type SpeechRecognitionResultLike = {
-  isFinal: boolean;
-  0: { transcript: string };
-};
-
-type SpeechRecognitionEventLike = {
-  resultIndex: number;
-  results: ArrayLike<SpeechRecognitionResultLike>;
-};
-
-type SpeechRecognitionLike = {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onstart: (() => void) | null;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
-
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
-
 const runtimeConfig = useRuntimeConfig();
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: false })
-  .use(taskLists, { label: true });
+  .use(taskLists, { label: true })
+  .use(markdownItHighlightjs)
+  .use(markdownItKatex);
 const apiBase = runtimeConfig.public.apiBase;
 const wsBase = runtimeConfig.public.wsBase;
 const token = useState<string | null>('aether-access-token', () => null);
@@ -68,6 +50,8 @@ const downloadingArtifactFormat = ref<'pdf' | 'docx' | null>(null);
 const artifactDownloadError = ref<{ artifactId: string; message: string } | null>(null);
 const activeConversationId = ref<string | null>(null);
 const draft = ref('');
+const editingMessageId = ref<string | null>(null);
+const editingAssistantId = ref<string | null>(null);
 const attachmentInput = ref<HTMLInputElement | null>(null);
 const selectedAttachment = ref<File | null>(null);
 const attachmentText = ref('');
@@ -75,7 +59,10 @@ const isReadingAttachment = ref(false);
 const emojiOpen = ref(false);
 const replyPreview = ref('');
 const quickEmojis = ['👍', '🙏', '✨', '✅', '😂', '❤️', '🔥', '👀'];
-const modelRole = ref<'general' | 'coding'>('general');
+const modelRole = ref<'general' | 'coding' | 'glm' | 'vision' | 'fast' | 'gemma' | 'omni'>('general');
+const persona = ref<'default' | 'tutor' | 'developer' | 'concise'>('default');
+const temperature = ref(0.7);
+const darkMode = ref(false);
 const busy = ref(false);
 const isStoppingRun = ref(false);
 const isPausingRun = ref(false);
@@ -103,14 +90,7 @@ const memoryCategoryFilter = ref<Memory['memory_type'] | 'all'>('all');
 const showArchivedMemories = ref(false);
 const pendingMessage = ref('');
 const composerInput = ref<HTMLTextAreaElement | null>(null);
-const speechRecognitionAvailable = ref(false);
-const speechSynthesisAvailable = ref(false);
-const isListening = ref(false);
-const speakReplies = ref(true);
-const voiceStatus = ref('');
-let speechRecognition: SpeechRecognitionLike | null = null;
-let voiceTranscript = '';
-let voiceDraftPrefix = '';
+const statusMessage = ref('');
 let activitySocket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let activityGeneration = 0;
@@ -156,17 +136,55 @@ const visibleConversations = computed(() => {
 });
 const activeMemoryCount = computed(() => memories.value.filter((memory) => memory.is_active).length);
 const archivedMemoryCount = computed(() => memories.value.length - activeMemoryCount.value);
-const modelDetails = computed(() => modelRole.value === 'general'
-  ? {
-      name: 'Nemotron 3 Ultra',
+const modelDetails = computed(() => {
+  if (modelRole.value === 'omni') {
+    return {
+      name: 'Nemotron 3 Nano Omni Free',
       provider: 'NVIDIA · OpenRouter',
-      purpose: 'Percakapan umum dan penalaran'
-    }
-  : {
+      purpose: 'Untuk gambar, audio, dan video; input multimodal belum aktif di Aether'
+    };
+  }
+  if (modelRole.value === 'gemma') {
+    return {
+      name: 'Gemma 4 31B Free',
+      provider: 'Google · OpenRouter',
+      purpose: 'Untuk gambar dan video; input multimodal belum aktif di Aether'
+    };
+  }
+  if (modelRole.value === 'fast') {
+    return {
+      name: 'Nemotron 3.5 Lightning Free',
+      provider: 'NVIDIA · OpenRouter',
+      purpose: 'Percakapan umum cepat'
+    };
+  }
+  if (modelRole.value === 'vision') {
+    return {
+      name: 'Nemotron 3.5 Super VL Free',
+      provider: 'NVIDIA · OpenRouter',
+      purpose: 'Untuk gambar dan video; input multimodal belum aktif di Aether'
+    };
+  }
+  if (modelRole.value === 'glm') {
+    return {
+      name: 'GLM 5.3 Free',
+      provider: 'Z.ai · OpenRouter',
+      purpose: 'Percakapan umum, coding, dan penalaran'
+    };
+  }
+  if (modelRole.value === 'coding') {
+    return {
       name: 'North Mini Code',
       provider: 'Cohere · OpenRouter',
-      purpose: 'Pemrograman dan desain software'
-    });
+      purpose: 'Coding dan desain software'
+    };
+  }
+  return {
+      name: 'Nemotron 3 Ultra',
+      provider: 'NVIDIA · OpenRouter',
+      purpose: 'Percakapan umum; model berukuran besar'
+  };
+});
 const hasStartedTask = computed(() => Boolean(activeConversationId.value || pendingMessage.value || messages.value.length));
 const latestAssistantOutput = computed(() => {
   if (busy.value && pendingMessage.value) return streamedReply.value;
@@ -178,6 +196,15 @@ const latestAssistantCitations = computed(() => {
   return Array.isArray(metadata?.citations)
     ? metadata.citations as Array<{ title?: string; url: string; snippet?: string | null; provider?: string | null }>
     : [];
+});
+const contextIndicator = computed(() => {
+  const promptTokens = currentUsage.value.promptTokens || 0;
+  const estimatedLimit = 128_000;
+  const percent = Math.min(100, Math.round((promptTokens / estimatedLimit) * 100));
+  return {
+    percent,
+    label: `${formatUsageCount(promptTokens)} / ~128k token prompt`
+  };
 });
 const conversationHistory = computed(() => {
   if (busy.value && streamedReply.value) {
@@ -229,6 +256,32 @@ async function copyAssistantMessage(message: ChatMessage): Promise<void> {
   }
 }
 
+function editPromptMessage(message: ChatMessage, index: number): void {
+  if (busy.value || message.role !== 'user' || !activeConversationId.value) return;
+  const nextMessage = conversationHistory.value[index + 1];
+  editingMessageId.value = message.id;
+  editingAssistantId.value = nextMessage?.role === 'assistant' ? nextMessage.id : null;
+  draft.value = message.content;
+  void nextTick(() => {
+    composerInput.value?.focus();
+    composerInput.value?.select();
+  });
+}
+
+async function submitMessageFeedback(message: ChatMessage, feedback: 'up' | 'down'): Promise<void> {
+  if (!activeConversationId.value) return;
+  try {
+    await $fetch(`${apiBase}/conversations/${activeConversationId.value}/messages/${message.id}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: { feedback }
+    });
+    message.metadata = { ...(message.metadata || {}), feedback };
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error);
+  }
+}
+
 function canRegenerateMessage(message: ChatMessage, index: number): boolean {
   const history = conversationHistory.value;
   return !busy.value
@@ -240,9 +293,9 @@ function canRegenerateMessage(message: ChatMessage, index: number): boolean {
     && !message.metadata?.pending_approval_id;
 }
 
-async function regenerateAssistantMessage(message: ChatMessage, index: number): Promise<void> {
+async function regenerateAssistantMessage(message: ChatMessage, index: number, promptOverride?: string): Promise<void> {
   if (!canRegenerateMessage(message, index) || !activeConversationId.value) return;
-  const prompt = conversationHistory.value[index - 1].content;
+  const prompt = promptOverride || conversationHistory.value[index - 1].content;
   errorMessage.value = '';
   busy.value = true;
   pendingMessage.value = prompt;
@@ -256,10 +309,11 @@ async function regenerateAssistantMessage(message: ChatMessage, index: number): 
         message: prompt,
         conversation_id: activeConversationId.value,
         model_role: modelRole.value,
+        system_prompt: selectedSystemPrompt(),
+        temperature: temperature.value,
         regenerate_message_id: message.id
       }
     });
-    if (speakReplies.value) speakReply(response.reply);
     streamedReply.value = '';
     await Promise.all([
       loadConversations(),
@@ -273,9 +327,6 @@ async function regenerateAssistantMessage(message: ChatMessage, index: number): 
     busy.value = false;
     pendingMessage.value = '';
     streamedReply.value = '';
-    if (!isListening.value && !window.speechSynthesis?.speaking) {
-      voiceStatus.value = '';
-    }
   }
 }
 
@@ -368,6 +419,7 @@ const currentUsage = computed(() => {
     promptTokens: usage.prompt_tokens,
     completionTokens: usage.completion_tokens,
     totalTokens: usage.total_tokens,
+    reasoningTokens: usage.reasoning_tokens,
     reportedCost: usage.cost,
     modelCalls: typeof modelCalls === 'number' ? modelCalls : undefined,
     costLimit: typeof costLimit === 'number' ? costLimit : undefined
@@ -909,6 +961,38 @@ async function openConversation(conversationId: string): Promise<void> {
   }
 }
 
+async function renameConversation(conversationId: string): Promise<void> {
+  const conversation = conversations.value.find((item) => item.id === conversationId);
+  if (!conversation) return;
+  const title = window.prompt('Nama percakapan baru', conversation.title)?.trim();
+  if (!title) return;
+  try {
+    await $fetch(`${apiBase}/conversations/${conversationId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: { title }
+    });
+    await loadConversations();
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error);
+  }
+}
+
+async function deleteConversation(conversationId: string): Promise<void> {
+  const conversation = conversations.value.find((item) => item.id === conversationId);
+  if (!conversation || !window.confirm(`Hapus percakapan "${conversation.title}"?`)) return;
+  try {
+    await $fetch(`${apiBase}/conversations/${conversationId}`, {
+      method: 'DELETE',
+      headers: authHeaders()
+    });
+    if (activeConversationId.value === conversationId) startNewTask();
+    await loadConversations();
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error);
+  }
+}
+
 function openHome(): void {
   activeSidebarSection.value = 'home';
   workspaceView.value = 'chat';
@@ -955,6 +1039,10 @@ function openAttachmentPicker(): void {
 async function extractAttachmentText(file: File): Promise<string> {
   const extension = file.name.split('.').pop()?.toLocaleLowerCase() || '';
   const textExtensions = new Set(['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'html', 'htm', 'js', 'ts', 'vue', 'css', 'scss', 'py', 'sql', 'log']);
+
+  if (file.type.startsWith('image/')) {
+    return '[Gambar lampiran - pratinjau belum dikirim ke model vision]';
+  }
 
   if (textExtensions.has(extension) || file.type.startsWith('text/')) {
     return file.text();
@@ -1052,6 +1140,31 @@ async function sendMessage(): Promise<void> {
   const quotedReply = replyPreview.value;
   if (!draftMessage && !selectedAttachment.value) return;
   if (isReadingAttachment.value) return;
+  if (editingMessageId.value && activeConversationId.value) {
+    const conversationId = activeConversationId.value;
+    const messageId = editingMessageId.value;
+    const assistantId = editingAssistantId.value;
+    try {
+      await $fetch(`${apiBase}/conversations/${conversationId}/messages/${messageId}`, {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: { content: draftMessage }
+      });
+      draft.value = '';
+      editingMessageId.value = null;
+      editingAssistantId.value = null;
+      const assistant = messages.value.find((message) => message.id === assistantId);
+      const assistantIndex = assistant ? messages.value.findIndex((message) => message.id === assistant.id) : -1;
+      if (assistant && assistantIndex >= 0) {
+        await regenerateAssistantMessage(assistant, assistantIndex, draftMessage);
+      } else {
+        await openConversation(conversationId);
+      }
+    } catch (error) {
+      errorMessage.value = getErrorMessage(error);
+    }
+    return;
+  }
   const attachment = selectedAttachment.value;
   const attachmentBody = attachmentText.value.trim();
   let message = draftMessage;
@@ -1118,12 +1231,11 @@ async function sendMessage(): Promise<void> {
       body: {
         message,
         conversation_id: activeConversationId.value,
-        model_role: modelRole.value
+        model_role: modelRole.value,
+        system_prompt: selectedSystemPrompt(),
+        temperature: temperature.value
       }
     });
-    if (speakReplies.value) {
-      speakReply(response.reply);
-    }
     pendingMessage.value = '';
     activeConversationId.value = response.conversation_id;
     draft.value = '';
@@ -1141,9 +1253,6 @@ async function sendMessage(): Promise<void> {
     if (!isRedirectingRun.value) {
       busy.value = false;
       pendingMessage.value = '';
-    }
-    if (!isListening.value && !window.speechSynthesis?.speaking) {
-      voiceStatus.value = '';
     }
   }
 }
@@ -1236,136 +1345,6 @@ async function stopCurrentRun(): Promise<void> {
   }
 }
 
-function startVoiceInput(): void {
-  if (isListening.value) {
-    speechRecognition?.stop();
-    voiceStatus.value = 'Menyiapkan transkripsi…';
-    return;
-  }
-  const Recognition = (window as Window & { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor }).SpeechRecognition
-    || (window as Window & { webkitSpeechRecognition?: SpeechRecognitionConstructor }).webkitSpeechRecognition;
-  if (!Recognition) {
-    errorMessage.value = 'Browser ini belum mendukung input suara. Coba Chrome atau Edge versi terbaru.';
-    return;
-  }
-  if (!window.isSecureContext) {
-    errorMessage.value = 'Input suara memerlukan koneksi aman (HTTPS) atau localhost.';
-    return;
-  }
-
-  errorMessage.value = '';
-  voiceTranscript = '';
-  voiceDraftPrefix = draft.value.trim();
-  speechRecognition = new Recognition();
-  speechRecognition.lang = 'id-ID';
-  speechRecognition.continuous = true;
-  speechRecognition.interimResults = true;
-  speechRecognition.onstart = () => {
-    isListening.value = true;
-    voiceStatus.value = 'Mendengarkan… pilih tombol Selesai saat sudah selesai bicara.';
-  };
-  speechRecognition.onresult = (event) => {
-    let finalText = '';
-    let interimText = '';
-    for (let index = 0; index < event.results.length; index += 1) {
-      const result = event.results[index];
-      if (result.isFinal) {
-        finalText += result[0].transcript;
-      } else {
-        interimText += result[0].transcript;
-      }
-    }
-    voiceTranscript = finalText.trim();
-    const recognizedText = `${finalText}${interimText}`.trim();
-    draft.value = [voiceDraftPrefix, recognizedText].filter(Boolean).join(' ');
-  };
-  speechRecognition.onerror = (event) => {
-    const messages: Record<string, string> = {
-      'not-allowed': 'Izin mikrofon ditolak. Izinkan akses mikrofon di pengaturan browser.',
-      'service-not-allowed': 'Layanan pengenalan suara browser tidak diizinkan.',
-      'audio-capture': 'Mikrofon tidak ditemukan atau sedang digunakan aplikasi lain.',
-      'no-speech': 'Tidak ada ucapan yang terdeteksi. Tekan mikrofon dan coba lagi.',
-      network: 'Layanan pengenalan suara tidak dapat dijangkau. Periksa koneksi internet.',
-      aborted: 'Perekaman suara dihentikan.'
-    };
-    errorMessage.value = messages[event.error] || `Pengenalan suara gagal (${event.error}).`;
-  };
-  speechRecognition.onend = () => {
-    isListening.value = false;
-    speechRecognition = null;
-    if (voiceTranscript) {
-      draft.value = [voiceDraftPrefix, voiceTranscript].filter(Boolean).join(' ');
-      voiceStatus.value = 'Mengirim transkripsi…';
-      void sendMessage();
-      return;
-    }
-    voiceStatus.value = '';
-  };
-  try {
-    speechRecognition.start();
-  } catch (error) {
-    speechRecognition = null;
-    errorMessage.value = error instanceof Error ? error.message : 'Tidak dapat memulai mikrofon.';
-  }
-}
-
-function speakReply(text: string): void {
-  if (!('speechSynthesis' in window)) {
-    voiceStatus.value = 'Pembacaan suara tidak didukung browser ini.';
-    return;
-  }
-  window.speechSynthesis.cancel();
-  const spokenText = text
-    .replace(/```(?:\w+)?([\s\S]*?)```/g, ' $1 ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/https?:\/\/\S+/gi, 'tautan')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/^[\s]*[-*+]\s+/gm, '')
-    .replace(/^\s*\d+[.)]\s+/gm, '')
-    .replace(/^#{1,6}\s*/gm, '')
-    .replace(/[*_~>|]/g, ' ')
-    .replace(/[{}\[\]()<>]/g, ' ')
-    .replace(/[\r\n]+/g, '. ')
-    .replace(/[^\p{L}\p{N}\s.,!?;:'"%-]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .replace(/\s([.,!?;])/g, '$1')
-    .trim();
-
-  if (!spokenText) {
-    voiceStatus.value = '';
-    return;
-  }
-
-  const utterance = new SpeechSynthesisUtterance(spokenText);
-  utterance.lang = 'id-ID';
-  utterance.onstart = () => {
-    voiceStatus.value = 'Aether sedang berbicara…';
-  };
-  utterance.onend = () => {
-    voiceStatus.value = '';
-  };
-  utterance.onerror = () => {
-    voiceStatus.value = 'Balasan suara gagal diputar.';
-  };
-  window.speechSynthesis.speak(utterance);
-}
-
-function toggleSpokenReplies(): void {
-  speakReplies.value = !speakReplies.value;
-  if (!speakReplies.value && 'speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
-    voiceStatus.value = '';
-  }
-}
-
-function initializeVoiceSupport(): void {
-  const browserWindow = window as Window & { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
-  speechRecognitionAvailable.value = Boolean(browserWindow.SpeechRecognition || browserWindow.webkitSpeechRecognition);
-  speechSynthesisAvailable.value = 'speechSynthesis' in window;
-}
-
 function useSuggestedPrompt(prompt: string): void {
   draft.value = prompt;
   void nextTick(() => composerInput.value?.focus());
@@ -1382,6 +1361,22 @@ function startNewTask(): void {
   draft.value = '';
   errorMessage.value = '';
   void nextTick(() => composerInput.value?.focus());
+}
+
+function toggleDarkMode(): void {
+  darkMode.value = !darkMode.value;
+  document.documentElement.dataset.theme = darkMode.value ? 'dark' : 'light';
+  localStorage.setItem('aether-theme', darkMode.value ? 'dark' : 'light');
+}
+
+function selectedSystemPrompt(): string | undefined {
+  const prompts = {
+    default: undefined,
+    tutor: 'Jawab sebagai tutor yang sabar. Jelaskan konsep secara bertahap, berikan contoh, dan ajukan pemeriksaan singkat.',
+    developer: 'Jawab sebagai software engineer senior. Utamakan solusi tepat, aman, maintainable, dan sertakan alasan singkat.',
+    concise: 'Jawab secara ringkas dan langsung. Hindari detail berlebih kecuali diperlukan.'
+  };
+  return prompts[persona.value];
 }
 
 function openConversationSearch(): void {
@@ -1404,6 +1399,22 @@ function exportConversation(): void {
   anchor.download = `${title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLocaleLowerCase() || 'aether-chat'}.md`;
   anchor.click();
   URL.revokeObjectURL(url);
+}
+
+async function shareConversation(): Promise<void> {
+  if (!activeConversationId.value) return;
+  try {
+    const result = await $fetch<{ url_token: string }>(`${apiBase}/conversations/${activeConversationId.value}/share`, {
+      method: 'POST',
+      headers: authHeaders()
+    });
+    const url = `${window.location.origin}/shared/${result.url_token}`;
+    await navigator.clipboard.writeText(url);
+    errorMessage.value = '';
+    statusMessage.value = 'Tautan percakapan berhasil disalin.';
+  } catch (error) {
+    errorMessage.value = getErrorMessage(error);
+  }
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -1594,9 +1605,6 @@ function handleGlobalShortcut(event: KeyboardEvent): void {
   } else if (modifier && event.key === '/') {
     event.preventDefault();
     showShortcutModal.value = !showShortcutModal.value;
-  } else if (modifier && event.key.toLocaleLowerCase() === 'm') {
-    event.preventDefault();
-    toggleSpokenReplies();
   } else if (event.key === 'Escape') {
     if (showShortcutModal.value) {
       showShortcutModal.value = false;
@@ -1611,7 +1619,8 @@ onMounted(() => {
   if (savedSidebarWidth >= 220 && savedSidebarWidth <= 420) {
     sidebarWidth.value = savedSidebarWidth;
   }
-  initializeVoiceSupport();
+  darkMode.value = localStorage.getItem('aether-theme') === 'dark';
+  document.documentElement.dataset.theme = darkMode.value ? 'dark' : 'light';
   void initializeApplication();
   window.addEventListener('keydown', handleGlobalShortcut);
 });
@@ -1621,10 +1630,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', resizeSidebar);
   document.body.style.cursor = '';
   document.body.style.userSelect = '';
-  speechRecognition?.stop();
-  if ('speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
-  }
 });
 </script>
 
@@ -1653,7 +1658,8 @@ onBeforeUnmount(() => {
         <p class="eyebrow">PERSONAL AI WORKSPACE</p>
         <h1>Ide besar,<br /><span>mulai dari sini.</span></h1>
         <p class="intro-copy">Masuk untuk bercakap dengan Aether. Percakapan disimpan di akunmu dan diproses lewat model OpenRouter di backend.</p>
-        <div class="model-chips"><span>Nemotron · General</span><span>North Mini Code · Coding</span></div>
+        <div class="model-chips"><span>GLM 5.3 · Umum / coding / penalaran</span><span>Nemotron Lightning · Umum cepat</span><span>Nemotron Ultra · Umum, model besar</span><span>North Mini Code · Coding</span><span>Super VL / Gemma · Gambar &amp; video*</span><span>Nano Omni · Gambar, audio &amp; video*</span></div>
+        <small class="model-capability-note">*Input multimodal belum aktif di Aether.</small>
       </div>
 
       <form class="auth-card" @submit.prevent="authenticate">
@@ -1703,6 +1709,8 @@ onBeforeUnmount(() => {
         @open-explore="openExplore"
         @open-collection="openCollection"
         @open-conversation="openConversation"
+        @rename-conversation="renameConversation"
+        @delete-conversation="deleteConversation"
         @decide-approval="decideApproval"
       />
       <button
@@ -1737,6 +1745,9 @@ onBeforeUnmount(() => {
             <span>{{ isWorkflowActive ? 'Aether sedang bekerja' : 'Disimpan lokal · baru saja' }}</span>
           </div>
           <div class="chat-session-actions">
+            <button type="button" class="chat-export-button" :aria-label="darkMode ? 'Gunakan tema terang' : 'Gunakan tema gelap'" @click="toggleDarkMode">
+              {{ darkMode ? '☀ Terang' : '☾ Gelap' }}
+            </button>
             <button type="button" aria-label="Cari percakapan" title="Cari percakapan" @click="openConversationSearch">
               <svg aria-hidden="true" viewBox="0 0 20 20">
                 <circle cx="8.5" cy="8.5" r="5.5" />
@@ -1748,6 +1759,10 @@ onBeforeUnmount(() => {
                 <path d="M5 3.5h7l3 3v10H5zM12 3.5v3h3M8 10h5M8 13h5" />
               </svg>
               Ekspor
+            </button>
+            <button type="button" class="chat-export-button" :disabled="conversationHistory.length === 0" @click="shareConversation">
+              <span aria-hidden="true">↗</span>
+              Bagikan
             </button>
           </div>
         </header>
@@ -1806,6 +1821,12 @@ onBeforeUnmount(() => {
                         </svg>
                         <span>{{ copiedMessageId === message.id ? 'Tersalin' : 'Salin' }}</span>
                       </button>
+                      <button type="button" :class="{ active: message.metadata?.feedback === 'up' }" aria-label="Jawaban bermanfaat" title="Jawaban bermanfaat" @click="submitMessageFeedback(message, 'up')">
+                        <span>👍</span>
+                      </button>
+                      <button type="button" :class="{ active: message.metadata?.feedback === 'down' }" aria-label="Jawaban kurang tepat" title="Jawaban kurang tepat" @click="submitMessageFeedback(message, 'down')">
+                        <span>👎</span>
+                      </button>
                       <button type="button" aria-label="Balas pesan ini" title="Balas" @click="replyToMessage(message.content)">
                         <span>Balas</span>
                       </button>
@@ -1814,6 +1835,7 @@ onBeforeUnmount(() => {
                   <div v-else class="chat-message-label">
                     <span>YOU</span>
                     <strong>Permintaanmu</strong>
+                    <button type="button" aria-label="Edit prompt ini" title="Edit prompt" @click="editPromptMessage(message, messageIndex)">Edit</button>
                     <button type="button" aria-label="Balas pesan ini" title="Balas" @click="replyToMessage(message.content)">Balas</button>
                   </div>
                   <div class="chat-message-content message-markdown" v-html="renderMessageMarkdown(message.content)" />
@@ -1843,6 +1865,9 @@ onBeforeUnmount(() => {
                 <div v-if="currentRunEvents.length" class="run-usage-inline">
                   <span>{{ formatUsageCount(currentUsage.totalTokens ?? 0) }} tokens</span>
                   <span>{{ formatUsageCount(currentUsage.modelCalls ?? 0) }} calls</span>
+                  <span class="context-indicator" :title="contextIndicator.label">
+                    Context ~{{ contextIndicator.percent }}%
+                  </span>
                 </div>
               </div>
 
@@ -1958,7 +1983,7 @@ onBeforeUnmount(() => {
                   ref="attachmentInput"
                   class="visually-hidden"
                   type="file"
-                  accept=".pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.html,.js,.ts,.vue,.css,.py,.sql,.log,text/plain,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  accept=".pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.html,.js,.ts,.vue,.css,.py,.sql,.log,image/*,text/plain,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   @change="handleAttachmentChange"
                 />
                 <label class="visually-hidden" for="task-goal">Tujuan task untuk Aether</label>
@@ -2014,37 +2039,39 @@ onBeforeUnmount(() => {
                         <button v-for="emoji in quickEmojis" :key="emoji" type="button" @click="insertEmoji(emoji)">{{ emoji }}</button>
                       </div>
                     </div>
-                    <button
-                      class="voice-button"
-                      :class="{ listening: isListening }"
-                      type="button"
-                      :disabled="busy || !speechRecognitionAvailable"
-                      :aria-label="isListening ? 'Selesai merekam suara' : 'Mulai input suara'"
-                      :title="speechRecognitionAvailable ? (isListening ? 'Selesai bicara' : 'Bicara ke Aether') : 'Input suara tidak didukung browser ini'"
-                      @click="startVoiceInput"
-                    >
-                      <svg aria-hidden="true" viewBox="0 0 20 20">
-                        <rect x="7" y="2.5" width="6" height="10" rx="3" />
-                        <path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5M7.5 17.5h5" />
-                      </svg>
-                    </button>
                   </div>
                   <div class="composer-actions">
                     <label class="inline-model-select">
-                      <span class="visually-hidden">Pilih model · {{ modelDetails.provider }}</span>
-                      <select v-model="modelRole" :aria-label="`Model ${modelDetails.name}, ${modelDetails.purpose}`">
-                        <option value="general">Nemotron · General</option>
-                        <option value="coding">North Mini Code · Coding</option>
+                      <span class="visually-hidden">Persona Aether</span>
+                      <select v-model="persona" aria-label="Persona Aether">
+                        <option value="default">Persona default</option>
+                        <option value="tutor">Tutor</option>
+                        <option value="developer">Software engineer</option>
+                        <option value="concise">Ringkas</option>
                       </select>
                     </label>
-                    <button
-                      class="voice-toggle"
-                      type="button"
-                      :disabled="!speechSynthesisAvailable"
-                      :aria-pressed="speakReplies"
-                      :title="speechSynthesisAvailable ? (speakReplies ? 'Matikan balasan suara' : 'Aktifkan balasan suara') : 'Balasan suara tidak didukung browser ini'"
-                      @click="toggleSpokenReplies"
-                    >{{ speakReplies ? 'Suara aktif' : 'Suara mati' }}</button>
+                    <label class="temperature-control" :title="`Temperature ${temperature.toFixed(1)}`">
+                      <span>Creativity {{ temperature.toFixed(1) }}</span>
+                      <input v-model.number="temperature" type="range" min="0" max="2" step="0.1" aria-label="Temperature jawaban" />
+                    </label>
+                    <label class="inline-model-select">
+                      <span class="visually-hidden">Pilih model · {{ modelDetails.provider }}</span>
+                      <select v-model="modelRole" :aria-label="`Model ${modelDetails.name}, ${modelDetails.purpose}`">
+                        <optgroup label="Umum dan penalaran">
+                          <option value="glm">GLM 5.3 · Umum / coding / penalaran</option>
+                          <option value="fast">Nemotron 3.5 Lightning · Umum cepat</option>
+                          <option value="general">Nemotron 3 Ultra · Umum, model besar</option>
+                        </optgroup>
+                        <optgroup label="Coding">
+                          <option value="coding">North Mini Code · Coding</option>
+                        </optgroup>
+                        <optgroup label="Multimodal · input belum aktif">
+                          <option value="vision">Nemotron Super VL · Gambar / video</option>
+                          <option value="gemma">Gemma 4 31B · Gambar / video</option>
+                          <option value="omni">Nemotron Nano Omni · Gambar / audio / video</option>
+                        </optgroup>
+                      </select>
+                    </label>
                     <button v-if="busy && isWorkflowActive" class="pause-button" type="button" :disabled="isPausingRun" @click="pauseCurrentRun">
                       {{ isPausingRun ? 'Menjeda…' : 'Jeda' }}
                     </button>
@@ -2057,10 +2084,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </form>
-              <p v-if="voiceStatus" class="voice-status" role="status" aria-live="polite">{{ voiceStatus }}</p>
-              <p class="voice-privacy">
-                {{ speechRecognitionAvailable ? 'Mikrofon hanya aktif saat tombol ditekan. Pengenalan ucapan menggunakan layanan browser.' : 'Input suara tidak didukung browser ini. Coba Chrome atau Edge terbaru.' }}
-              </p>
+              <p v-if="statusMessage" class="voice-status" role="status" aria-live="polite">{{ statusMessage }}</p>
             </div>
 
             <section v-if="!hasStartedTask" class="capabilities-panel" aria-labelledby="capabilities-title">
@@ -2198,6 +2222,7 @@ onBeforeUnmount(() => {
               <p class="agent-list-label">RUN USAGE</p>
               <div><span>Token</span><strong>{{ formatUsageCount(currentUsage.totalTokens ?? 0) }}</strong></div>
               <div><span>Input / output</span><strong>{{ formatUsageCount(currentUsage.promptTokens ?? 0) }} / {{ formatUsageCount(currentUsage.completionTokens ?? 0) }}</strong></div>
+              <div v-if="currentUsage.reasoningTokens !== undefined"><span>Reasoning tokens</span><strong>{{ formatUsageCount(currentUsage.reasoningTokens) }}</strong></div>
               <div><span>Panggilan model</span><strong>{{ formatUsageCount(currentUsage.modelCalls ?? 0) }}</strong></div>
               <div><span>Biaya dilaporkan</span><strong>{{ formatReportedCost(currentUsage.reportedCost) }}</strong></div>
               <small v-if="currentUsage.costLimit !== undefined">Batas biaya: {{ formatReportedCost(currentUsage.costLimit) }} · berdasarkan laporan provider</small>
@@ -2320,6 +2345,7 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
 .intro-copy { max-width: 440px; }
 .model-chips { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 30px; }
 .model-chips span { padding: 9px 12px; border: 1px solid #ffffff14; border-radius: 999px; color: #bac6d3; font-size: 11px; }
+.model-capability-note { display: block; margin-top: 10px; color: #8d99a8; font-size: 11px; }
 .auth-card { padding: 30px; border: 1px solid #ffffff18; border-radius: 18px; background: #111722d9; box-shadow: 0 25px 80px #0005; }
 .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 4px; border-radius: 10px; background: #090d13; }
 .auth-tabs button { padding: 10px; border: 0; border-radius: 7px; background: transparent; color: #8d99a9; font-size: 12px; }
@@ -3094,6 +3120,16 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
   background: var(--shell-paper);
   color: var(--shell-ink);
 }
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --shell-paper: #111512;
+  --shell-card: #1a1f1b;
+  --shell-ink: #edf2ed;
+  --shell-muted: #adb6af;
+  --shell-line: #303732;
+  --shell-sidebar: #0c0f0d;
+  --shell-mint: #54e2b3;
+}
 body { background: var(--shell-paper); color: var(--shell-ink); }
 .app-shell { min-height: 100vh; background: var(--shell-paper); color: var(--shell-ink); }
 .standalone-topbar {
@@ -3376,6 +3412,15 @@ body { background: var(--shell-paper); color: var(--shell-ink); }
 }
 .composer-footer > span { display: none; }
 .composer-left-tools { display: flex; align-items: center; gap: 6px; }
+.temperature-control {
+  display: grid;
+  gap: 2px;
+  min-width: 92px;
+  color: #777e78;
+  font-size: 8px;
+}
+.temperature-control input { width: 92px; accent-color: #54e2b3; }
+.context-indicator { color: #28775a; }
 .typing-line { margin: 0 0 8px; color: #5d6b64; font-size: 12px; }
 .reply-chip {
   display: flex;

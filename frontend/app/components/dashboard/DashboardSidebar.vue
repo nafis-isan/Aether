@@ -24,6 +24,8 @@ const emit = defineEmits<{
   (event: 'open-explore'): void;
   (event: 'open-collection'): void;
   (event: 'open-conversation', conversationId: string): void;
+  (event: 'rename-conversation', conversationId: string): void;
+  (event: 'delete-conversation', conversationId: string): void;
   (event: 'decide-approval', approval: Approval, approve: boolean): void;
 }>();
 </script>
@@ -77,17 +79,25 @@ const emit = defineEmits<{
         />
       </label>
 
-      <button
+      <div
         v-for="conversation in visibleConversations"
         :key="conversation.id"
-        class="conversation-item"
-        :class="{ selected: activeConversationId === conversation.id }"
-        type="button"
-        @click="emit('open-conversation', conversation.id)"
+        class="conversation-row"
       >
-        <span class="conversation-icon" aria-hidden="true" />
-        <span>{{ conversation.title }}</span>
-      </button>
+        <button
+          class="conversation-item"
+          :class="{ selected: activeConversationId === conversation.id }"
+          type="button"
+          @click="emit('open-conversation', conversation.id)"
+        >
+          <span class="conversation-icon" aria-hidden="true" />
+          <span>{{ conversation.title }}</span>
+        </button>
+        <div class="conversation-actions">
+          <button type="button" :title="`Ubah nama ${conversation.title}`" :aria-label="`Ubah nama ${conversation.title}`" @click="emit('rename-conversation', conversation.id)">✎</button>
+          <button type="button" :title="`Hapus ${conversation.title}`" :aria-label="`Hapus ${conversation.title}`" @click="emit('delete-conversation', conversation.id)">×</button>
+        </div>
+      </div>
       <p v-if="conversations.length === 0" class="empty-history">Belum ada percakapan.</p>
       <p v-else-if="visibleConversations.length === 0" class="empty-history">Tidak ada percakapan yang cocok.</p>
 
@@ -118,3 +128,41 @@ const emit = defineEmits<{
     </div>
   </aside>
 </template>
+
+<style scoped>
+.conversation-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.conversation-row .conversation-item {
+  flex: 1;
+  min-width: 0;
+  padding-right: 48px;
+}
+.conversation-actions {
+  position: absolute;
+  right: 6px;
+  display: none;
+  gap: 2px;
+}
+.conversation-row:hover .conversation-actions,
+.conversation-row:focus-within .conversation-actions {
+  display: flex;
+}
+.conversation-actions button {
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #89958f;
+  cursor: pointer;
+  font-size: 11px;
+}
+.conversation-actions button:hover {
+  background: #e8ebe4;
+  color: #344039;
+}
+</style>

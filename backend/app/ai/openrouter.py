@@ -54,6 +54,7 @@ class OpenRouterClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         response_format: dict[str, str] | None = None,
+        temperature: float | None = None,
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
         on_retry: Callable[[int, str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
@@ -70,6 +71,10 @@ class OpenRouterClient:
             "reasoning": {"enabled": True},
             "max_tokens": settings.agent_max_completion_tokens,
         }
+        if settings.web_search_enabled:
+            payload["plugins"] = [{"id": "web"}]
+        if temperature is not None:
+            payload["temperature"] = temperature
         if response_format is not None:
             payload["response_format"] = response_format
         if tools:

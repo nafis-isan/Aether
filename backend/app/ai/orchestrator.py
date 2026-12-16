@@ -43,6 +43,7 @@ class WorkflowState(TypedDict, total=False):
     step_index: int
     step_results: list[dict[str, Any]]
     resume_messages: list[dict[str, Any]]
+    temperature: float
     pending_completion: dict[str, Any]
     model_calls: int
     tool_calls: int
@@ -123,6 +124,14 @@ def _update_usage(state: WorkflowState, completion: dict[str, Any]) -> WorkflowS
         value = usage.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             totals[key] = totals.get(key, 0) + value
+    completion_details = usage.get("completion_tokens_details", usage.get("completionTokensDetails"))
+    reasoning_tokens = (
+        completion_details.get("reasoning_tokens", completion_details.get("reasoningTokens"))
+        if isinstance(completion_details, dict)
+        else usage.get("reasoning_tokens", usage.get("reasoningTokens"))
+    )
+    if isinstance(reasoning_tokens, int) and not isinstance(reasoning_tokens, bool) and reasoning_tokens >= 0:
+        totals["reasoning_tokens"] = totals.get("reasoning_tokens", 0) + reasoning_tokens
     cost = usage.get("cost")
     if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
         updated["reported_cost_usd"] = state.get("reported_cost_usd", 0.0) + float(cost)
@@ -199,6 +208,7 @@ async def _complete_with_limits(
             messages=messages,
             tools=tools,
             response_format=response_format,
+            temperature=state.get("temperature"),
             on_text_delta=enqueue_delta if on_text_delta is not None else None,
             on_retry=emit_retry,
         )

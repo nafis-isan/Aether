@@ -39,7 +39,13 @@ async def test_chat_persists_conversation_and_replays_reasoning_details(client, 
                         }
                     }
                 ],
-                "usage": {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16, "cost": 0.002},
+                "usage": {
+                    "prompt_tokens": 11,
+                    "completion_tokens": 5,
+                    "total_tokens": 16,
+                    "completion_tokens_details": {"reasoning_tokens": 2},
+                    "cost": 0.002,
+                },
             },
         )
 
@@ -177,6 +183,7 @@ async def test_chat_persists_conversation_and_replays_reasoning_details(client, 
         )
         assert usage_event is not None
         assert usage_event.payload["usage"]["total_tokens"] == 16
+        assert usage_event.payload["usage"]["reasoning_tokens"] == 2
         assert usage_event.payload["usage"]["cost"] == 0.002
         checkpoints = await session.execute(
             select(AgentCheckpoint).where(AgentCheckpoint.agent_run_id == run_id)
@@ -318,3 +325,42 @@ def test_supervisor_routes_specialist_intents():
     assert select_agent("Research and compare recent sources") == "researcher"
     assert select_agent("Summarize this PDF document") == "document"
     assert select_agent("Tell me a fun fact") == "assistant"
+
+
+@pytest.mark.asyncio
+async def test_conversation_rename_share_and_delete(client):
+    await client.post(
+        "/api/v1/auth/register",
+        json={"email": "chat-tools@example.com", "password": "a-strong-password-123", "name": "Chat Tools"},
+    )
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "chat-tools@example.com", "password": "a-strong-password-123"},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    created = await client.post("/api/v1/conversations", headers=headers, json={"title": "Old title"})
+    assert created.status_code == 201
+    conversation_id = created.json()["id"]
+
+    renamed = await client.patch(
+        f"/api/v1/conversations/{conversation_id}",
+        headers=headers,
+        json={"title": "New title"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "New title"
+
+    shared = await client.post(f"/api/v1/conversations/{conversation_id}/share", headers=headers)
+    assert shared.status_code == 200
+    token = shared.json()["url_token"]
+    public_view = await client.get(f"/api/v1/shared/{token}")
+    assert public_view.status_code == 200
+    assert public_view.json()["title"] == "New title"
+
+    revoked = await client.delete(f"/api/v1/conversations/{conversation_id}/share", headers=headers)
+    assert revoked.status_code == 204
+    revoked_view = await client.get(f"/api/v1/shared/{token}")
+    assert revoked_view.status_code == 404
+
+    deleted = await client.delete(f"/api/v1/conversations/{conversation_id}", headers=headers)
+    assert deleted.status_code == 204

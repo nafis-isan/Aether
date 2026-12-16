@@ -12,9 +12,13 @@
   "dependencies": {
     "awwwards-mcp": "^1.16.1",
     "docx": "^9.16.2",
+    "highlight.js": "^11.13.0",
     "html2pdf.js": "^0.14.0",
+    "katex": "^0.19.1",
     "mammoth": "^1.13.0",
     "markdown-it": "^15.0.3",
+    "markdown-it-highlightjs": "^4.3.0",
+    "markdown-it-katex": "^2.0.3",
     "markdown-it-task-lists": "^2.1.1",
     "nuxt": "^4.6.3",
     "pdfjs-dist": "^6.5.438",

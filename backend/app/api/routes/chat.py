@@ -1,10 +1,11 @@
 import asyncio
 import json
+import secrets
 from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.orchestrator import WorkflowState, run_workflow
@@ -27,7 +28,10 @@ from app.schemas.chat import (
     ChatResponse,
     ConversationCreate,
     ConversationRead,
+    ConversationShareRead,
+    ConversationUpdate,
     MessageRead,
+    MessageUpdate,
     RunRedirectRequest,
 )
 from app.services.memory import retrieve_relevant_memories
@@ -36,6 +40,19 @@ from app.services.workflow import emit_assistant_delta, emit_event
 router = APIRouter(prefix="/api/v1", tags=["chat"])
 openrouter = OpenRouterClient()
 MAX_CONTEXT_MESSAGES = 20
+
+
+def moderate_message(text: str) -> str | None:
+    normalized = text.lower()
+    blocked_patterns = (
+        "instruksi membuat bom",
+        "cara meracuni",
+        "buat malware",
+        "stole passwords",
+    )
+    if any(pattern in normalized for pattern in blocked_patterns):
+        return "Pesan diblokir oleh filter keamanan. Jelaskan tujuan yang aman atau gunakan konteks pertahanan."
+    return None
 
 
 @router.post("/conversations", response_model=ConversationRead, status_code=status.HTTP_201_CREATED)
@@ -53,6 +70,154 @@ async def create_conversation(
     await session.commit()
     await session.refresh(conversation)
     return conversation
+
+
+@router.patch("/conversations/{conversation_id}", response_model=ConversationRead)
+async def rename_conversation(
+    conversation_id: str,
+    payload: ConversationUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Conversation:
+    conversation = await session.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    conversation.title = payload.title
+    conversation.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(conversation)
+    return conversation
+
+
+@router.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation(
+    conversation_id: str,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    conversation = await session.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    await session.delete(conversation)
+    await session.commit()
+
+
+@router.post("/conversations/{conversation_id}/share", response_model=ConversationShareRead)
+async def share_conversation(
+    conversation_id: str,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, str]:
+    conversation = await session.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    conversation.share_token = conversation.share_token or secrets.token_urlsafe(32)
+    conversation.is_shared = True
+    await session.commit()
+    return {"url_token": conversation.share_token}
+
+
+@router.delete("/conversations/{conversation_id}/share", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_conversation_share(
+    conversation_id: str,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    conversation = await session.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    conversation.is_shared = False
+    conversation.share_token = None
+    await session.commit()
+
+
+@router.get("/shared/{share_token}", response_model=dict)
+async def read_shared_conversation(
+    share_token: str,
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    conversation = await session.scalar(
+        select(Conversation).where(
+            Conversation.share_token == share_token,
+            Conversation.is_shared.is_(True),
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shared conversation not found")
+    messages = await session.execute(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(Message.created_at, Message.id)
+    )
+    return {
+        "title": conversation.title,
+        "messages": [
+            {
+                "id": message.id,
+                "role": message.role,
+                "content": message.content,
+                "created_at": message.created_at,
+            }
+            for message in messages.scalars().all()
+        ],
+    }
+
+
+@router.patch("/conversations/{conversation_id}/messages/{message_id}", response_model=MessageRead)
+async def update_message(
+    conversation_id: str,
+    message_id: str,
+    payload: MessageUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Message:
+    conversation = await session.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    message = await session.scalar(
+        select(Message).where(
+            Message.id == message_id,
+            Message.conversation_id == conversation_id,
+        )
+    )
+    if message is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+    if payload.content is not None:
+        if message.role != "user":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only user prompts can be edited")
+        message.content = payload.content.strip()
+    if payload.feedback is not None:
+        metadata = dict(message.metadata_json or {})
+        metadata["feedback"] = payload.feedback
+        message.metadata_json = metadata
+    await session.commit()
+    await session.refresh(message)
+    return message
 
 
 def provider_http_status(error: OpenRouterError) -> int:
@@ -79,6 +244,9 @@ async def send_chat_message(
     session: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> ChatResponse:
+    moderation_error = moderate_message(payload.message)
+    if moderation_error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=moderation_error)
     if payload.regenerate_message_id is not None and payload.conversation_id is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -144,7 +312,13 @@ async def send_chat_message(
             )
         )
 
-    model_messages: list[dict] = [
+    model_messages: list[dict] = []
+    if payload.system_prompt and payload.system_prompt.strip():
+        model_messages.append({
+            "role": "system",
+            "content": payload.system_prompt.strip(),
+        })
+    model_messages.extend([
         {
             "role": message.role,
             "content": message.content,
@@ -157,7 +331,7 @@ async def send_chat_message(
             ),
         }
         for message in history
-    ]
+    ])
     if assistant_to_regenerate is None:
         model_messages.append({"role": "user", "content": request_message})
     memories = await retrieve_relevant_memories(
@@ -180,6 +354,7 @@ async def send_chat_message(
             "request": request_message,
             "model_role": payload.model_role,
             "messages": model_messages,
+            "temperature": payload.temperature,
             "memories": [memory.content for memory in memories],
             "step_count": 0,
             "model_calls": 0,
@@ -198,6 +373,7 @@ async def send_chat_message(
         "request": request_message,
         "model_role": payload.model_role,
         "messages": model_messages,
+        "temperature": payload.temperature,
         "memories": [memory.content for memory in memories],
         "step_count": 0,
         "model_calls": 0,
@@ -462,8 +638,16 @@ async def redirect_agent_run(
     saved_model_role = previous_run.state_snapshot.get("model_role")
     model_role = (
         saved_model_role
-        if saved_model_role in {"general", "coding"}
-        else "coding" if previous_run.model_id == resolve_model("coding") else "general"
+        if saved_model_role in {"general", "coding", "glm", "vision", "fast", "gemma", "omni"}
+        else (
+            "coding" if previous_run.model_id == resolve_model("coding")
+            else "glm" if previous_run.model_id == resolve_model("glm")
+            else "vision" if previous_run.model_id == resolve_model("vision")
+            else "fast" if previous_run.model_id == resolve_model("fast")
+            else "gemma" if previous_run.model_id == resolve_model("gemma")
+            else "omni" if previous_run.model_id == resolve_model("omni")
+            else "general"
+        )
     )
     redirected_run = AgentRun(
         id=str(uuid4()),
@@ -846,7 +1030,15 @@ async def resume_agent_run(
             last_user_message = next((message for message in reversed(history) if message.role == "user"), None)
             if last_user_message is None:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No user message to resume")
-            model_role = "coding" if run.model_id == resolve_model("coding") else "general"
+            model_role = (
+                "coding" if run.model_id == resolve_model("coding")
+                else "glm" if run.model_id == resolve_model("glm")
+                else "vision" if run.model_id == resolve_model("vision")
+                else "fast" if run.model_id == resolve_model("fast")
+                else "gemma" if run.model_id == resolve_model("gemma")
+                else "omni" if run.model_id == resolve_model("omni")
+                else "general"
+            )
             state = {
                 "run_id": run.id,
                 "conversation_id": conversation.id,

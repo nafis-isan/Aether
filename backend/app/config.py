@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     primary_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
     coding_model: str = "cohere/north-mini-code:free"
+    glm_model: str = "z-ai/glm-5.3:free"
+    vision_model: str = "nvidia/nemotron-3.5-super-vl:free"
+    fast_model: str = "nvidia/nemotron-3.5-lightning:free"
+    gemma_model: str = "google/gemma-4-31b-it:free"
+    omni_model: str = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
     jwt_secret: str = "replace_with_a_long_random_secret"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
@@ -44,6 +49,10 @@ class Settings(BaseSettings):
     browser_max_page_chars: int = Field(
         default=12000,
         validation_alias=AliasChoices("AETHER_BROWSER_MAX_PAGE_CHARS", "BROWSER_MAX_PAGE_CHARS"),
+    )
+    web_search_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("AETHER_WEB_SEARCH_ENABLED", "WEB_SEARCH_ENABLED"),
     )
     agent_max_plan_steps: int = 5
     agent_max_tool_calls: int = 5
